@@ -38,7 +38,7 @@ Use it when:
 
 Do not use it when:
 
-- The change is small. Main tells you so, and does it itself in one worktree.
+- The change is small. Tell main to do it itself: it changes the main checkout, with no issue and no PR. Main does not decide this alone, and a hook asks you before each edit.
 - The goal is not clear yet. Talk it through with a normal session first.
 - The project is not on GitHub. The flow uses `gh` for PRs, checks, and review threads.
 - Your plan has a small usage limit. See [Requirements](#requirements).
@@ -197,7 +197,7 @@ The `order` plugin works in the terminal and the desktop app. It does not work i
    /plugin install shop@coffee
    ```
 
-   The plugin adds three hooks. The SessionStart hook tells a main session its role. The UserPromptSubmit hook names a session main on `/shop main`, and records your `go`. It exits at once for every other prompt. The Stop hook stops main from ending a turn while the guard has work and does not run. The `order` plugin runs the same script from the same SessionStart and UserPromptSubmit hooks: a change to the go rules changes both plugins. It adds a PreToolUse hook: the order session cannot use the Edit, Write, and NotebookEdit tools, so it writes orders and does not change the requester's clone.
+   The plugin adds four hooks. The SessionStart hook tells a main session its role. The UserPromptSubmit hook names a session main on `/shop main`, and records your `go`. It exits at once for every other prompt. The Stop hook stops main from ending a turn while the guard has work and does not run. The PreToolUse hook asks you before main changes a file of the repository with the Edit, Write, or NotebookEdit tool: main does a change itself only when you allow it. It passes the files in `.scratch/shop/` and the files outside the repository, and it does not see a file that Bash writes. The `order` plugin runs the same script from the same SessionStart, UserPromptSubmit, and PreToolUse hooks: a change to the go rules changes both plugins. In the order session, the PreToolUse hook refuses the Edit, Write, and NotebookEdit tools, so that session writes orders and does not change the requester's clone.
 
 3. Open Claude Code in your project root, and type `/shop setup`. Claude does these steps with you:
    - Picks a session name prefix, for example `ac-web`, and writes `.claude/shop.json`.
@@ -269,7 +269,7 @@ The sessions run these. You seldom need them.
 | --- | --- | --- |
 | `shop.sh order <slug> <name>` | main, order | Records an order. It has no number until its GitHub issue at go. |
 | `shop.sh submit <slug> <title>` | order | Creates the GitHub issue of an order, with the order mark, from the order text on stdin. It needs the requester's go for that order. |
-| `shop.sh lead [--issue <n>] <type> <slug> <goal> [brief]` | main | Creates the worktree and branch, and starts a lead. When the worktree of an earlier lead for this slug is still there and that lead is gone, it takes that worktree over. `type` is feat, fix, chore, docs, refactor, or test. It needs your go for that order, or with `--issue`, an open order from a collaborator with no lead yet, unchanged since main read it. With `--issue`, it reads the brief from `.scratch/shop/brief-<n>.md`. |
+| `shop.sh lead [--issue <n>] <type> <slug> <goal> [brief]` | main | Creates the worktree and branch, and starts a lead. When the worktree of an earlier lead for this slug is still there and that lead is gone, it takes that worktree over. `type` is feat, fix, chore, docs, refactor, or test. It needs your go for that order (a take-over needs none), or with `--issue`, an open order from a collaborator with no lead yet, unchanged since main read it. With `--issue`, it reads the brief from `.scratch/shop/brief-<n>.md`. |
 | `shop.sh queue [--issue <n>] <slug> <goal>` | main | Keeps your go, or an order from a requester, for a feature that must wait. |
 | `shop.sh issue <n>` | main, lead | Shows an issue with only the comments of its author and of main's account. Main's read saves the order. A lead of a requester's order gets the text that main read. |
 | `shop.sh feedback <pr>` | main, lead | Shows the PR comments of main's account and of the Claude review app, and counts the comments of other accounts. |

@@ -8,7 +8,7 @@
 # submits orders as issues. The order plugin links this file, and runs it from its SessionStart and UserPromptSubmit
 # hooks: both plugins run the same go.
 # hook, prompt, and stop are Claude Code hooks: SessionStart, UserPromptSubmit, and Stop. edit is the PreToolUse hook
-# of the order plugin.
+# of both plugins.
 set -u
 
 die() { echo "shop: $1" >&2; exit 1; }
@@ -281,12 +281,14 @@ cmd_lead() {
   [[ -n $goal ]] || die "a lead needs a goal."
   # Main pastes no requester text into a command: a line in it can end a heredoc, and the rest runs in main's shell.
   [[ -z $issue || -z ${4:-} ]] || die "with --issue, the brief goes in $scratch/brief-$issue.md: write it with the Write tool."
-  gate "$slug" "$issue"
+  local wt=$main_root/.scratch/$slug/wt
+  # A take-over needs no go. The worktree of a requester's order still needs the gate: it has no go of the user.
+  [[ -z $issue && -e $wt && ! -f $scratch/leads/$slug ]] || gate "$slug" "$issue"
   if [[ -n $issue ]]; then
     [[ -s $scratch/brief-$issue.md ]] || die "no brief in $scratch/brief-$issue.md: write it with the Write tool."
     brief=$(<"$scratch/brief-$issue.md")
   fi
-  local max running session=$prefix-$slug-lead wt=$main_root/.scratch/$slug/wt
+  local max running session=$prefix-$slug-lead
   max=$(limit max_leads 3)
   running=$(count "^$prefix-.+-lead\$")
   ((running < max)) || die "$running of $max leads are running. Queue this feature."
@@ -721,10 +723,27 @@ cmd_stop() {
 
 # The order session writes orders, and does not change the requester's clone. The disallowed-tools of a skill end with
 # the turn that starts it, so this hook refuses the edit tools for the whole session.
-# ponytail: Bash can still write a file. This stops a mistake, not a session that means harm.
-cmd_edit() {
-  [[ $role == order ]] || exit 0
-  jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "The order session does not change the repository. Put the change in an order: the shop builds it."}}'
+# Main changes a file of the repository only when the user allows it, so the hook asks: the user's answer to the prompt
+# is that permission. The shop's own files in .scratch/shop and the files outside the repository pass. An edit with no
+# absolute path does not pass.
+# ponytail: Bash can still write a file, and a path with a link or with ".." in a folder that does not exist yet, or in
+# a worktree outside the folder of the repository, can pass. This stops a mistake, not a session that means harm.
+cmd_edit() {  # the hook input
+  local file dir real
+  serves "$role" || exit 0
+  case $role in
+    order) jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "The order session does not change the repository. Put the change in an order: the shop builds it."}}' ;;
+    main)
+      file=$(jq -r '.tool_input | .file_path // .notebook_path // ""' <<<"$1" 2>/dev/null)
+      # git gives main_root with no links. Resolve the folders of the path that exist, so that a repo path with a link
+      # does not pass.
+      dir=$file
+      while [[ $dir == /?* && ! -d $dir ]]; do dir=${dir%/*}; done
+      [[ $dir == /?* ]] && real=$(cd "$dir" 2>/dev/null && pwd -P) && file=$real${file#"$dir"}
+      [[ $file == "$scratch"/* || ($file == /* && $file != "$main_root"/*) ]] && exit 0
+      jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Main wants to change a file of the repository itself. Allow it only if you told main to do this change itself. If you did not, refuse: main writes an order."}}'
+      ;;
+  esac
 }
 
 # The issue of an order, for main and a lead. Main's read is the review: it saves the order text for gate. The lead of
@@ -828,13 +847,17 @@ cmd_prompt() {
   jq -n --arg t "$text" '{hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $t}}'
 }
 
-# Runs on every edit tool call in every session, so leave before git and jq unless the session can be the order session.
+# Runs on every edit tool call in every session, so leave before git and jq unless the session can be main or the order
+# session.
 if [[ ${1:-} == edit ]]; then
-  cat >/dev/null
   s=; read -r -d '' s <"$HOME/.claude/sessions/${CLAUDE_PID:-none}.json" 2>/dev/null
-  [[ $s == *'-order"'* ]] || exit 0
-  # With no jq, load sees no role and the edit passes. Refuse it: this session can be the order session.
+  # The order plugin serves only the order session, and the shop plugin serves only main.
+  [[ ${2:-} != shop && $s == *'-order"'* || ${2:-} != order && $s == *'-main"'* ]] || { cat >/dev/null; exit 0; }
+  input=$(cat)
+  # With no jq, load sees no role and the edit passes. Refuse it when this session can be the order session. A session
+  # with a name like main gets no prompt: it is in any project, and with no jq it runs no shop command.
   command -v jq >/dev/null || {
+    [[ $s == *'-order"'* ]] || exit 0
     echo '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "jq is missing, so the shop cannot confirm the role of this session. Type /order setup: it checks the tools."}}'
     exit 0
   }
@@ -847,7 +870,7 @@ if [[ ${1:-} == prompt ]]; then
 fi
 
 # load hides the error of a missing jq, and then each session looks plain. A hook stays silent: it runs in each session.
-# The edit hook refuses above instead.
+# The edit hook decides above instead.
 [[ ${1:-} =~ ^(hook|prompt|stop|edit)$ ]] || command -v jq >/dev/null ||
   die "jq is missing. Type /shop setup, or /order setup in a session of a requester: it checks the tools."
 load
@@ -858,7 +881,7 @@ case $cmd in
   hook) plugin=${1:-}; cmd_hook ;;
   prompt) plugin=${1:-}; cmd_prompt "$input" ;;
   stop) cmd_stop ;;
-  edit) cmd_edit ;;
+  edit) plugin=${1:-}; cmd_edit "$input" ;;
   status) cmd_status ;;
   stalled) cmd_stalled ;;
   guard) cmd_guard ;;

@@ -217,10 +217,11 @@ want "1 of 1 leads" "lead limit" "$(run lead fix second g)"
 run queue later 'later goal' >/dev/null
 agents_are '[]'
 want "session=ac-web-later-lead" "a queued feature keeps its go" "$(run lead fix later 'later goal')"
-want "has not said go for later" "a go works once" "$(run lead fix later 'later goal')"
+want "branch=fix/later resumed" "a stopped lead starts again with no new go" "$(run lead fix later 'later goal')"
 git -C .scratch/later/wt commit -q --allow-empty -m wip
 want "Kept fix/later: its work is not merged" "close keeps an unmerged branch" "$(run close ac-web-later-lead)"
 [[ -n $(git branch --list fix/later) ]] || { echo "FAIL close keeps an unmerged branch"; failed=1; }
+want "has not said go for later" "a go works once" "$(run lead fix later 'later goal')"
 run lead fix second g >/dev/null
 want ", fix/second" "close removes a branch with no commit of its own" "$(run close ac-web-second-lead)"
 # ac-web-dark-mode-1 is a default session name, not a helper: it does not count toward the limit.
@@ -379,12 +380,11 @@ for s in resume resume-start; do run order "$s" g >/dev/null; done; typed 'go re
   { echo "FAIL a lead with no worktree starts as before"; failed=1; }
 [[ $(cat "$tmp/spawn.log") != *"earlier lead"* ]] || { echo "FAIL a new worktree has no work of an earlier lead"; failed=1; }
 echo wip >.scratch/resume/wt/wip.txt
-run order resume g >/dev/null; typed 'go resume' >/dev/null
 agents_are '[{"name":"ac-web-resume-lead","kind":"background","status":"busy","state":"working"}]'
 want "ac-web-resume-lead is still in the session list" "a lead that runs is not started again" "$(run lead feat resume g)"
 agents_are '[]'
 want "is not on the branch fix/resume" "a lead does not take over a worktree on another branch" "$(run lead fix resume g)"
-want "branch=feat/resume resumed" "a lead takes over the worktree of an earlier lead" "$(run lead feat resume g brief)"
+want "branch=feat/resume resumed" "a lead takes over the worktree of an earlier lead with no new go" "$(run lead feat resume g brief)"
 want wip "a take-over keeps the work that is not committed" "$(cat .scratch/resume/wt/wip.txt)"
 want '"kind":"resume","who":"ac-web-resume-lead"' "a ready of the earlier lead does not count for the new lead" "$(tail -1 .scratch/shop/events.jsonl)"
 want "Brief from ac-web-main:
@@ -603,6 +603,7 @@ want "Ticket: export CSV" "the lead reads the order" "$out"
 issue 15 amy OPEN "$mark
 Ticket: export CSV (issue-csv)"
 want "already has a lead" "one lead per issue" "$(run lead --issue 15 feat issue-csv2 g)"
+want "has not said go for issue-csv" "main does not take over the lead of a requester's order" "$(run lead feat issue-csv g)"
 want "already has a lead" "a started order does not wait in the queue" "$(run queue --issue 15 issue-later g)"
 issue 16 amy OPEN "   $mark a second order, with the indent of a list item"
 want "have not read issue #16" "main reads an order before it waits in the queue" "$(run queue --issue 16 issue-later g)"
@@ -793,9 +794,25 @@ want '"sessionTitle": "ac-web-order"' "the order hook names the order session" "
 [[ $(typed_in order '/order') != *'/rc'* ]] || { echo "FAIL only main gets the remote control reminder"; failed=1; }
 as ac-web-a-lead; want "keeps its name" "/order does not rename a lead" "$(typed '/order')"
 
-# The order plugin refuses the edit tools in the order session, and only there.
+# The edit hook refuses the edit tools in the order session. In main, it asks the user before an edit of a file of the
+# repo, and passes the shop's own files and the files outside the repo. It leaves each other session.
+edit_of() { jq -n --arg f "$1" '{tool_input: {file_path: $f}}' | "$shop" edit ${2:-}; }  # file, plugin
 as ac-web-order; want '"permissionDecision": "deny"' "the order session cannot edit files" "$(echo '{}' | "$shop" edit)"
-as ac-web-main; [[ -z $(echo '{}' | "$shop" edit) ]] || { echo "FAIL the edit hook leaves main"; failed=1; }
+[[ -z $(echo '{}' | "$shop" edit shop) ]] || { echo "FAIL the shop plugin leaves the order session to the order plugin"; failed=1; }
+as ac-web-main
+want '"permissionDecision": "ask"' "main asks the user before it edits a file of the repo" "$(edit_of "$tmp/repo/app.txt" shop)"
+want '"permissionDecision": "ask"' "main asks before it edits a file in the worktree of a lead" "$(edit_of "$tmp/repo/.scratch/later/wt/app.txt")"
+want '"permissionDecision": "ask"' "main asks for a notebook of the repo" "$(jq -n --arg f "$tmp/repo/a.ipynb" '{tool_input: {notebook_path: $f}}' | "$shop" edit)"
+want '"permissionDecision": "ask"' "main asks when the edit has no path" "$(echo '{}' | "$shop" edit)"
+want '"permissionDecision": "ask"' "main asks when the path is not absolute" "$(edit_of app.txt)"
+ln -s "$tmp/repo" "$tmp/link"
+want '"permissionDecision": "ask"' "main asks for a file of the repo through a link" "$(edit_of "$tmp/link/new/app.txt")"
+[[ -z $(edit_of "$tmp/link/.scratch/shop/brief-9.md") ]] || { echo "FAIL main writes the shop's own files through a link"; failed=1; }
+[[ -z $(edit_of "$tmp/repo/.scratch/shop/brief-9.md") ]] || { echo "FAIL main writes the shop's own files with no prompt"; failed=1; }
+[[ -z $(edit_of "$tmp/notes.md") ]] || { echo "FAIL main edits a file outside the repo with no prompt"; failed=1; }
+[[ -z $(edit_of "$tmp/repo/app.txt" order) ]] || { echo "FAIL the order plugin leaves main to the shop plugin"; failed=1; }
+[[ -z $(echo '{}' | PATH=$tmp/nojq "$shop" edit) ]] || { echo "FAIL the edit hook stays silent in main with no jq"; failed=1; }
+as ac-web-a-lead; [[ -z $(edit_of "$tmp/repo/app.txt") ]] || { echo "FAIL the edit hook leaves a lead"; failed=1; }
 as ac-web-x-order; [[ -z $(echo '{}' | "$shop" edit) ]] || { echo "FAIL the edit hook leaves a helper whose job is order"; failed=1; }
 
 cd "$tmp" || exit 1
@@ -803,14 +820,15 @@ cd "$tmp" || exit 1
 want "role=none" "not a repo" "$(run role)"
 [[ -z $(echo '{}' | "$shop" hook) ]] || { echo "FAIL hook outside a repo prints nothing"; failed=1; }
 
-# The order plugin runs the script of the shop plugin, a link, from the same SessionStart and UserPromptSubmit hooks:
-# a change to one is a change to both. Its hooks.json is a file: the plugin directory refuses a link there.
+# The order plugin runs the script of the shop plugin, a link, from the same SessionStart, UserPromptSubmit, and
+# PreToolUse hooks: a change to one is a change to both. Its hooks.json is a file: the plugin directory refuses a link
+# there.
 plugins=$(dirname "$shop")/../..
 [[ -L $plugins/order/scripts/shop.sh ]] || { echo "FAIL the order plugin links the script of the shop plugin"; failed=1; }
-want 'Edit|Write|NotebookEdit' "the order plugin has the edit hook" "$(jq -r '.hooks.PreToolUse[].matcher' "$plugins/order/hooks/hooks.json")"
+for p in shop order; do want 'Edit|Write|NotebookEdit' "the $p plugin has the edit hook" "$(jq -r '.hooks.PreToolUse[].matcher' "$plugins/$p/hooks/hooks.json")"; done
 hooks_of() { jq -r '.hooks | to_entries[] | .key as $k | .value[].hooks[] | "\($k) \(.command) \(.timeout)"' "$plugins/$1/hooks/hooks.json"; }
-[[ $(hooks_of order | grep -E '^(SessionStart|UserPromptSubmit) ') == "$(hooks_of shop | sed -nE 's/^((SessionStart|UserPromptSubmit) .*) shop ([0-9]+)$/\1 order \3/p')" ]] ||
-  { echo "FAIL the order plugin has the SessionStart and UserPromptSubmit hooks of the shop plugin"; failed=1; }
+[[ $(hooks_of order) == "$(hooks_of shop | sed -nE 's/^(.*) shop ([0-9]+)$/\1 order \2/p')" ]] ||
+  { echo "FAIL the order plugin has the SessionStart, UserPromptSubmit, and PreToolUse hooks of the shop plugin"; failed=1; }
 
 # The order fields are written in both skills. This check keeps them the same.
 fields() { sed -n '/^ *Ticket: <name> (<slug>)$/,/^ *User.s words:/p' "$1" | sed 's/^ *//'; }
