@@ -795,13 +795,13 @@ want '"sessionTitle": "ac-web-order"' "the order hook names the order session" "
 as ac-web-a-lead; want "keeps its name" "/order does not rename a lead" "$(typed '/order')"
 
 # The edit hook refuses the edit tools in the order session. In main, it asks the user before an edit of a file of the
-# repo, and passes the shop's own files and the files outside the repo. It leaves each other session.
+# repo, and passes the files in .scratch, but not in a worktree there, and the files outside the repo. It leaves each
+# other session.
 edit_of() { jq -n --arg f "$1" '{tool_input: {file_path: $f}}' | "$shop" edit ${2:-}; }  # file, plugin
 as ac-web-order; want '"permissionDecision": "deny"' "the order session cannot edit files" "$(echo '{}' | "$shop" edit)"
 [[ -z $(echo '{}' | "$shop" edit shop) ]] || { echo "FAIL the shop plugin leaves the order session to the order plugin"; failed=1; }
 as ac-web-main
 want '"permissionDecision": "ask"' "main asks the user before it edits a file of the repo" "$(edit_of "$tmp/repo/app.txt" shop)"
-want '"permissionDecision": "ask"' "main asks before it edits a file in the worktree of a lead" "$(edit_of "$tmp/repo/.scratch/later/wt/app.txt")"
 want '"permissionDecision": "ask"' "main asks for a notebook of the repo" "$(jq -n --arg f "$tmp/repo/a.ipynb" '{tool_input: {notebook_path: $f}}' | "$shop" edit)"
 want '"permissionDecision": "ask"' "main asks when the edit has no path" "$(echo '{}' | "$shop" edit)"
 want '"permissionDecision": "ask"' "main asks when the path is not absolute" "$(edit_of app.txt)"
@@ -809,6 +809,10 @@ ln -s "$tmp/repo" "$tmp/link"
 want '"permissionDecision": "ask"' "main asks for a file of the repo through a link" "$(edit_of "$tmp/link/new/app.txt")"
 [[ -z $(edit_of "$tmp/link/.scratch/shop/brief-9.md") ]] || { echo "FAIL main writes the shop's own files through a link"; failed=1; }
 [[ -z $(edit_of "$tmp/repo/.scratch/shop/brief-9.md") ]] || { echo "FAIL main writes the shop's own files with no prompt"; failed=1; }
+[[ -z $(edit_of "$tmp/repo/.scratch/logo/sketch/gen.py") ]] || { echo "FAIL main writes its notes in .scratch with no prompt"; failed=1; }
+want '"permissionDecision": "ask"' "main asks before it edits a file in the worktree of a lead" "$(edit_of "$tmp/repo/.scratch/resume/wt/app.txt")"
+want '"permissionDecision": "ask"' "main asks before it edits a file in the worktree of a helper" "$(edit_of "$tmp/repo/.scratch/model-helper/verify/src/new/app.txt")"
+want '"permissionDecision": "ask"' "main asks before it edits a file that git ignores in the worktree of a lead" "$(edit_of "$tmp/repo/.scratch/resume/wt/.scratch/notes.md")"
 [[ -z $(edit_of "$tmp/notes.md") ]] || { echo "FAIL main edits a file outside the repo with no prompt"; failed=1; }
 [[ -z $(edit_of "$tmp/repo/app.txt" order) ]] || { echo "FAIL the order plugin leaves main to the shop plugin"; failed=1; }
 [[ -z $(echo '{}' | PATH=$tmp/nojq "$shop" edit) ]] || { echo "FAIL the edit hook stays silent in main with no jq"; failed=1; }

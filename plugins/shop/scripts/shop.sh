@@ -724,8 +724,8 @@ cmd_stop() {
 # The order session writes orders, and does not change the requester's clone. The disallowed-tools of a skill end with
 # the turn that starts it, so this hook refuses the edit tools for the whole session.
 # Main changes a file of the repository only when the user allows it, so the hook asks: the user's answer to the prompt
-# is that permission. The shop's own files in .scratch/shop and the files outside the repository pass. An edit with no
-# absolute path does not pass.
+# is that permission. The files in .scratch that git ignores, not in a worktree there, and the files outside the
+# repository pass. An edit with no absolute path does not pass.
 # ponytail: Bash can still write a file, and a path with a link or with ".." in a folder that does not exist yet, or in
 # a worktree outside the folder of the repository, can pass. This stops a mistake, not a session that means harm.
 cmd_edit() {  # the hook input
@@ -740,7 +740,11 @@ cmd_edit() {  # the hook input
       dir=$file
       while [[ $dir == /?* && ! -d $dir ]]; do dir=${dir%/*}; done
       [[ $dir == /?* ]] && real=$(cd "$dir" 2>/dev/null && pwd -P) && file=$real${file#"$dir"}
-      [[ $file == "$scratch"/* || ($file == /* && $file != "$main_root"/*) ]] && exit 0
+      [[ $file == /* && $file != "$main_root"/* ]] && exit 0
+      # A file in .scratch passes when git ignores it and it is not in the worktree of a lead or a helper there: git
+      # starts from the nearest folder, so in a worktree the top folder is not main_root.
+      [[ $file == "$main_root"/.scratch/* && $(git -C "$real" rev-parse --show-toplevel 2>/dev/null) == "$main_root" ]] &&
+        git -C "$real" check-ignore -q -- "$file" && exit 0
       jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Main wants to change a file of the repository itself. Allow it only if you told main to do this change itself. If you did not, refuse: main writes an order."}}'
       ;;
   esac
