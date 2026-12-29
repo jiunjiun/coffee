@@ -75,16 +75,22 @@ command_dirs() {
   fi
 }
 
-# When a session last did anything, in epoch seconds: its last status change, or the last write of a subagent, which
-# works while the session itself is idle. Prints nothing with no session file.
+# When a session last did anything, in epoch seconds: its last status change, the last entry in its transcript, or the
+# last write of a subagent. The status does not change during a long turn. Claude Code also writes to the transcript of
+# an idle session, so its file time does not count: only an entry with a timestamp does. Prints nothing with no session
+# file.
 # ponytail: Claude Code's files. If they change, status shows no age and stalled finds nothing.
 last_active() {  # pid, session id, directory
-  local since sub t
+  local since base newest t
   since=$(jq -r '(.statusUpdatedAt // empty) / 1000 | floor' "$HOME/.claude/sessions/$1.json" 2>/dev/null)
   [[ -n $since ]] || return 0
-  sub=$(ls -t "$HOME/.claude/projects/${3//[^a-zA-Z0-9]/-}/$2/subagents"/*.jsonl 2>/dev/null | head -1)
-  if [[ -n $sub ]]; then
-    t=$(date -r "$sub" +%s)  # the same on BSD and GNU: stat is not
+  base=$HOME/.claude/projects/${3//[^a-zA-Z0-9]/-}/$2
+  t=$(tail -n 100 "$base.jsonl" 2>/dev/null |
+    jq -rR 'fromjson? | .timestamp? | strings | sub("\\.[0-9]+"; "") | fromdate?' 2>/dev/null | tail -1)
+  ((${t:-0} > since)) && since=$t
+  newest=$(ls -t "$base/subagents"/*.jsonl "$base/subagents/workflows"/*/*.jsonl 2>/dev/null | head -1)
+  if [[ -n $newest ]]; then
+    t=$(date -r "$newest" +%s)  # the same on BSD and GNU: stat is not
     ((t > since)) && since=$t
   fi
   echo "$since"
@@ -605,7 +611,7 @@ cmd_status() {
     if [[ $kind == background ]]; then
       if grep -qF -- "$dir" <<<"$dirs"; then
         extra=", command running"
-      elif [[ $status != busy ]]; then
+      else
         since=$(last_active "$pid" "$id" "$dir")
         [[ -n $since ]] && extra=", quiet $(((now - since) / 60)) min"
       fi
@@ -621,7 +627,7 @@ cmd_status() {
 # helper is not stuck. So only a lead counts as stalled, and only when the lead and its helpers are all quiet.
 cmd_stalled() {
   need main
-  local dirs now rows n kind status state pid id dir wait since told m k s st p i d w t quiet ev
+  local dirs now rows n kind status state pid id dir wait since told m k s st p i d w t quiet busy ev
   rows=$(shop_rows)
   [[ -n $rows ]] || return 0
   dirs=$(command_dirs)
@@ -632,7 +638,7 @@ cmd_stalled() {
     since=$(last_active "$pid" "$id" "$dir")
     told=$scratch/told/$n
     # A session that ended its turn waits for a message: Claude Code says done, or blocked with nothing in waitingFor.
-    # A busy session can still show the state of its last turn: it works.
+    # A busy session can still show the state of its last turn: its turn is not over.
     if [[ $state == done || ($state == blocked && $wait == -) ]]; then
       [[ $status == busy ]] && state=working || state=ended
     fi
@@ -642,15 +648,17 @@ cmd_stalled() {
     [[ $state == ended && ($n != *-lead || $ev == ready) ]] && continue
     if [[ $state != blocked ]]; then
       [[ $n == *-lead && $ev != ready && ($state == ended || -n $since) ]] || continue
-      quiet=yes
+      quiet=yes busy=
       while IFS=$'\t' read -r m k s st p i d w; do
         [[ $m =~ ^${n%-lead}-[a-z0-9]+$ ]] || continue
-        if [[ $s == busy ]] || grep -qF -- "$d" <<<"$dirs"; then quiet=; fi
+        [[ $s == busy ]] && busy=yes
+        grep -qF -- "$d" <<<"$dirs" && quiet=
         t=$(last_active "$p" "$i" "$d")
         ((${t:-0} > ${since:-0})) && since=$t
       done <<<"$rows"
-      # A lead that ended its turn needs an answer now. A lead that works is a stall only after a long quiet time.
-      [[ -n $quiet ]] && { [[ $state == ended ]] || ((now - since >= STALL_MIN * 60)); } || continue
+      # A lead that ended its turn needs an answer now, unless a helper is busy. Else only a long quiet time counts, also
+      # when busy: Claude Code says busy for a session that only waits for a background subagent, which can be stuck.
+      [[ -n $quiet ]] && { [[ $state == ended && -z $busy ]] || ((now - ${since:-$now} >= STALL_MIN * 60)); } || continue
     fi
     [[ $(cat "$told" 2>/dev/null) != "${since:-none}" ]] || continue
     echo "${since:-none}" >"$told"

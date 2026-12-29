@@ -443,8 +443,19 @@ idle_for 60
 [[ -z $(run stalled) ]] || { echo "FAIL a lead quiet for 1 min is no stall"; failed=1; }
 idle_for 2400
 quiet_lead busy
-[[ -z $(run stalled) ]] || { echo "FAIL a busy lead is no stall"; failed=1; }
-want "busy working" "status shows busy" "$(run status)"
+log=${project%/subagents}.jsonl
+# A transcript whose last entry is that old. The line with no timestamp is what Claude Code adds to an idle session.
+log_for() { jq -nc --argjson s "$2" '{type: "assistant", timestamp: (now - $s | floor | todate | sub("Z$"; ".123Z"))}, {type: "session-owner"}' >"$1"; }
+log_for "$log" 0
+[[ -z $(run stalled) ]] || { echo "FAIL a busy lead that writes its transcript is no stall"; failed=1; }
+want "busy working, quiet 0 min" "status shows the quiet time of a busy lead" "$(run status)"
+log_for "$log" 9000
+want "STALLED ac-web-q-lead: quiet 40 min, status busy" "a busy lead that waits for a stopped subagent is a stall" "$(run stalled)"
+idle_for 2450
+mkdir -p "$project/workflows/wf_1"
+touch "$project/workflows/wf_1/agent-b.jsonl"
+[[ -z $(run stalled) ]] || { echo "FAIL a working subagent of a workflow is no stall"; failed=1; }
+rm -r "$project/workflows"
 quiet_lead; idle_for 2600
 touch "$project/agent-a.jsonl"
 [[ -z $(run stalled) ]] || { echo "FAIL a working subagent is no stall"; failed=1; }
@@ -475,9 +486,14 @@ with_helper() {  # helper status, helper state, lead state
   agents_are "[{\"name\":\"ac-web-q-lead\",\"kind\":\"background\",\"pid\":77,\"sessionId\":\"s1\",\"cwd\":\"$quiet_dir\",\"status\":\"idle\",\"state\":\"${3:-working}\"},{\"name\":\"ac-web-q-verify\",\"kind\":\"background\",\"pid\":78,\"sessionId\":\"s2\",\"cwd\":\"$helper_dir\",\"status\":\"$1\",\"state\":\"${2:-working}\",\"waitingFor\":\"permission prompt\"}]"
 }
 idle_for 3000; helper_idle 3000; with_helper busy
+helper_log=$tmp/.claude/projects/${helper_dir//[^a-zA-Z0-9]/-}/s2.jsonl
+mkdir -p "$(dirname "$helper_log")"
+log_for "$helper_log" 0
 [[ -z $(run stalled) ]] || { echo "FAIL a lead that waits for a busy helper is no stall"; failed=1; }
 want "ac-web-q-verify background busy" "status lists the helper" "$(run status)"
-with_helper idle; helper_idle 60
+log_for "$helper_log" 9000
+want "STALLED ac-web-q-lead: quiet 50 min" "a busy helper that does nothing does not hide a stall" "$(run stalled)"
+with_helper idle; idle_for 3050; helper_idle 60
 [[ -z $(run stalled) ]] || { echo "FAIL a helper active 1 min ago keeps its lead from a stall"; failed=1; }
 helper_idle 3100
 out=$(run stalled)
